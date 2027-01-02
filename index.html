@@ -1203,5 +1203,195 @@
         .replace(/"/g, '&quot;');
     }
   </script>
+  <div id="wirz-diag" style="font-family: system-ui, sans-serif; max-width: 600px; display: grid; gap: 12px;">
+  <!-- Top Metering Device Selector -->
+  <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: end; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc;">
+    <label style="display: grid; gap: 4px; font-size: 0.85rem; font-weight: 600; flex: 1 1 240px;">
+      Metering Device / Application
+      <select id="metering-device" style="padding: 8px; border-radius: 6px; border: 1px solid #94a3b8; background: #fff;">
+        <option value="TXV|20" selected>TXV / Expansion Valve (Default 20°F TD)</option>
+        <option value="FIXED|20">Fixed Orifice / Piston (CT)</option>
+        <option value="FIXED|20">Capillary Tube (CT)</option>
+        <option value="TXV|35">TXV — A/C Split (35°F TD)</option>
+        <option value="TXV|20">TXV — Reach-In Cooler (20°F TD)</option>
+        <option value="TXV|10">TXV — Walk-In Cooler (10°F TD)</option>
+        <option value="TXV|10">TXV — Low-Temp / Freezer (10°F TD)</option>
+      </select>
+    </label>
+
+    <label style="display: grid; gap: 4px; font-size: 0.85rem; font-weight: 600; width: 120px;">
+      Target TD (°F)
+      <input id="target-td" type="number" value="20" step="1" style="padding: 8px; border-radius: 6px; border: 1px solid #94a3b8; background: #fff;" />
+    </label>
+  </div>
+
+  <!-- Status Banner -->
+  <div id="diag-banner" style="padding: 12px 14px; border-radius: 8px; font-weight: 600; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0;">
+    So far so good — enter readings to check.
+  </div>
+
+  <!-- High / Low / Normal Pills -->
+  <div id="diag-pills" style="display: flex; flex-wrap: wrap; gap: 8px;"></div>
+
+  <!-- Compact Tally Output -->
+  <div id="diag-tally" style="font-size: 0.9rem; color: #334155;"></div>
+</div>
+
+<script>
+  const WIRZ_COLS = [
+    'Dirty / Iced Evap',
+    'Rest. TXV / Cap Tube',
+    'Low Charge',
+    'Compressor Valves',
+    'Rest. After Receiver',
+    'Rest. Before Receiver',
+    'Dirty Condenser',
+    'Air in System',
+    'Overcharged'
+  ];
+
+  const WIRZ_MARKS = {
+    cond_HIGH: [6, 7, 8, 9],
+    cond_LOW: [1, 2, 3, 4, 5],
+    sc_HIGH: [6, 8, 9],
+    sc_NORMAL: [1, 4, 5, 7],
+    sc_LOW: [3],
+    evap_HIGH: [5],
+    evap_LOW: [1, 2, 3, 5, 6],
+    sh_HIGH: [2, 3, 4, 5, 6],
+    sg_BUBBLING: [3, 5, 6]
+  };
+
+  const WIRZ_DEVICE_MARKS = {
+    FIXED: {
+      sc_HIGH: [2],
+      evap_HIGH: [7, 8, 9],
+      sh_LOW: [2, 7, 8, 9],
+      sg_FULL: [1, 2, 4, 5, 7, 8, 9]
+    },
+    TXV: {
+      sc_NORMAL: [2],
+      evap_NORMAL: [7, 8, 9],
+      sh_NORMAL: [2, 7, 8, 9],
+      sg_FULL: [1, 2, 4, 5, 7, 8, 9]
+    }
+  };
+
+  function getMeteringConfig() {
+    const raw = document.getElementById('metering-device').value;
+    const [deviceType] = raw.split('|');
+    const targetTD = parseFloat(document.getElementById('target-td').value);
+    return {
+      meteringDevice: deviceType,
+      targetTD: Number.isFinite(targetTD) ? targetTD : 20
+    };
+  }
+
+  function bandStatus(val, target, tol = 10) {
+    if (val == null || Number.isNaN(val) || target == null || Number.isNaN(target)) return null;
+    if (val > target + tol) return 'HIGH';
+    if (val < target - tol) return 'LOW';
+    return 'NORMAL';
+  }
+
+  function updateWirzTally(readings = {}) {
+    const { meteringDevice, targetTD } = getMeteringConfig();
+    const {
+      condSatTemp,
+      ambientTemp,
+      liquidLineTemp,
+      evapSatTemp,
+      evapOutletTemp,
+      evapTD,
+      sightGlass = null
+    } = readings;
+
+    const sc = (condSatTemp != null && liquidLineTemp != null) ? condSatTemp - liquidLineTemp : null;
+    const sh = (evapSatTemp != null && evapOutletTemp != null) ? evapOutletTemp - evapSatTemp : null;
+    const expectedCond = ambientTemp != null ? ambientTemp + 30 : null;
+
+    const bands = {
+      'Cond Temp': bandStatus(condSatTemp, expectedCond, 10),
+      'Subcooling': sc == null || Number.isNaN(sc) ? null : sc > 20 ? 'HIGH' : sc < 5 ? 'LOW' : 'NORMAL',
+      'Evap TD': bandStatus(evapTD, targetTD, 10),
+      'Superheat': sh == null || Number.isNaN(sh) ? null : sh > 20 ? 'HIGH' : sh < 5 ? 'LOW' : 'NORMAL'
+    };
+
+    const activeKeys = [];
+    if (bands['Cond Temp'] === 'HIGH') activeKeys.push('cond_HIGH');
+    if (bands['Cond Temp'] === 'LOW') activeKeys.push('cond_LOW');
+    if (bands['Subcooling']) activeKeys.push(`sc_${bands['Subcooling']}`);
+    if (bands['Evap TD'] === 'HIGH') activeKeys.push('evap_HIGH');
+    if (bands['Evap TD'] === 'LOW') activeKeys.push('evap_LOW');
+    if (bands['Evap TD'] === 'NORMAL') activeKeys.push('evap_NORMAL');
+    if (bands['Superheat'] === 'HIGH') activeKeys.push('sh_HIGH');
+    if (bands['Superheat'] === 'LOW') activeKeys.push('sh_LOW');
+    if (bands['Superheat'] === 'NORMAL') activeKeys.push('sh_NORMAL');
+    if (sightGlass === 'FULL') activeKeys.push('sg_FULL');
+    if (sightGlass === 'BUBBLING') activeKeys.push('sg_BUBBLING');
+
+    const counts = Array(9).fill(0);
+    for (const key of activeKeys) {
+      for (const col of (WIRZ_MARKS[key] || [])) counts[col - 1]++;
+      for (const col of (WIRZ_DEVICE_MARKS[meteringDevice]?.[key] || [])) counts[col - 1]++;
+    }
+
+    const ranked = counts
+      .map((score, i) => ({ name: WIRZ_COLS[i], score }))
+      .sort((a, b) => b.score - a.score);
+
+    renderWirzUI(bands, ranked, meteringDevice, targetTD);
+  }
+
+  function renderWirzUI(bands, ranked, meteringDevice, targetTD) {
+    const colors = { HIGH: '#fee2e2', LOW: '#fef3c7', NORMAL: '#dcfce7' };
+    const textColors = { HIGH: '#991b1b', LOW: '#92400e', NORMAL: '#166534' };
+
+    document.getElementById('diag-pills').innerHTML = Object.entries(bands)
+      .filter(([, state]) => state != null)
+      .map(([label, state]) => `
+        <span style="padding:4px 10px; border-radius:999px; font-size:0.85rem; font-weight:600; background:${colors[state]}; color:${textColors[state]};">
+          ${label}: ${state}
+        </span>
+      `).join('');
+
+    const banner = document.getElementById('diag-banner');
+    const top = ranked[0];
+    const hasAbnormal = Object.values(bands).some(s => s === 'HIGH' || s === 'LOW');
+
+    // Avoid false alarms when no HIGH/LOW readings are entered yet
+    if (!hasAbnormal || !top || top.score < 2) {
+      banner.style.background = '#ecfdf5';
+      banner.style.color = '#065f46';
+      banner.style.borderColor = '#a7f3d0';
+      banner.textContent = `So far so good (${meteringDevice} · ${targetTD}°F TD target).`;
+      document.getElementById('diag-tally').textContent = '';
+      return;
+    }
+
+    const ties = ranked.filter(r => r.score === top.score);
+    banner.style.background = '#fef2f2';
+    banner.style.color = '#991b1b';
+    banner.style.borderColor = '#fecaca';
+    banner.textContent = ties.length === 1
+      ? `Likely fault: ${top.name} (tally: ${top.score})`
+      : `Possible tie: ${ties.map(t => t.name).join(' / ')} (tally: ${top.score})`;
+
+    const nonZero = ranked.filter(r => r.score > 0).slice(0, 3);
+    document.getElementById('diag-tally').textContent =
+      'Top tallies: ' + nonZero.map(r => `${r.name} (${r.score})`).join(' · ');
+  }
+
+  // Sync Target TD whenever dropdown changes, then re-evaluate
+  document.getElementById('metering-device').addEventListener('change', (e) => {
+    const [, td] = e.target.value.split('|');
+    if (td) document.getElementById('target-td').value = td;
+    if (typeof window.triggerDiagnosis === 'function') window.triggerDiagnosis();
+  });
+
+  document.getElementById('target-td').addEventListener('input', () => {
+    if (typeof window.triggerDiagnosis === 'function') window.triggerDiagnosis();
+  });
+</script>
 </body>
 </html>
